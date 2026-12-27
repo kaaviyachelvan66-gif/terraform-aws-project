@@ -14,7 +14,7 @@ apply → outputs → validation
     modules/networking   VPC, subnets, gateway, routes
     modules/compute      security group, IAM, EC2, Elastic IP
     .github/workflows    terraform.yml, destroy.yml
-    docs/                IAM policy for the pipeline user
+    
 
 ## Setup (all in region ap-south-1, Mumbai)
 
@@ -26,10 +26,9 @@ apply → outputs → validation
 
 New buckets are encrypted and block public access by default.
 
-### 2. Create the pipeline user (IAM console)
-1. Policies → Create policy → JSON → paste docs/deployer-policy.json → name it project03-deployer.
-2. Users → Create user `github-terraform` → Attach policies directly → project03-deployer.
-3. Open the user → Security credentials → Create access key (CLI). Copy both values.
+### 2. AWS credentials
+Used course-provided IAM credentials, stored in GitHub Secrets.
+The keys are never written in the code.
 
 Never put these keys in a file or a chat.
 
@@ -62,7 +61,7 @@ Actions tab → open the run → wait for Plan → Review deployments → produc
 
 ## Clean up (avoids charges)
 1. Actions → Terraform Destroy → Run workflow → approve.
-2. Delete the access key and the user, then empty and delete the state bucket.
+2. 2. Delete the AWS secrets from GitHub, then empty and delete the state bucket.
 
 ## Viva notes
 - **Terraform**: you describe infrastructure in code and it creates it.
