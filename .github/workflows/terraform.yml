@@ -1,0 +1,118 @@
+name: Terraform Deploy
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "docs/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: terraform
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ap-south-1
+  TF_IN_AUTOMATION: "true"
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_wrapper: false
+
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Terraform Format
+        run: terraform fmt -check -recursive -diff
+
+      - name: Terraform Init
+        run: terraform init -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}" -backend-config="region=$AWS_REGION"
+
+      - name: Terraform Validate
+        run: terraform validate
+
+      - name: Terraform Plan
+        run: |
+          terraform plan -out=tfplan
+          terraform show -no-color tfplan > plan.txt
+
+      - name: Upload Plan Artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: tfplan
+          path: |
+            tfplan
+            plan.txt
+            .terraform.lock.hcl
+          include-hidden-files: true
+          if-no-files-found: error
+
+  apply:
+    name: Apply
+    needs: plan
+    runs-on: ubuntu-latest
+    environment: production # this causes the manual approval
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_wrapper: false
+
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: tfplan
+
+      - name: Terraform Init
+        run: terraform init -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}" -backend-config="region=$AWS_REGION"
+
+      - name: Terraform Apply
+        run: terraform apply tfplan
+
+      - name: Terraform Outputs
+        run: terraform output
+
+      - name: Infrastructure Validation
+        run: |
+          ID=$(terraform output -raw ec2_instance_id)
+          BUCKET=$(terraform output -raw s3_bucket_name)
+          URL=$(terraform output -raw application_url)
+
+          echo "--- EC2 ---"
+          aws ec2 wait instance-running --instance-ids "$ID"
+          aws ec2 describe-instances --instance-ids "$ID" \
+            --query "Reservations[0].Instances[0].[InstanceId,State.Name,PublicIpAddress]" --output table
+
+          echo "--- S3 ---"
+          aws s3api get-bucket-versioning --bucket "$BUCKET"
+          aws s3api get-bucket-encryption --bucket "$BUCKET"
+          aws s3api get-public-access-block --bucket "$BUCKET"
+
+          echo "--- IAM Role ---"
+          aws iam get-role --role-name project03-dev-ec2-role --query "Role.Arn"
+
+          echo "--- Security Group ---"
+          aws ec2 describe-security-groups --filters Name=group-name,Values=project03-dev-web-sg \
+            --query "SecurityGroups[0].IpPermissions"
+
+          echo "--- Web server ---"
+          curl --fail --silent --show-error --retry 30 --retry-delay 10 --retry-all-errors "$URL"
+          echo "Application URL: $URL"
